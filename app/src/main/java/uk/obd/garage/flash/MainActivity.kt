@@ -120,7 +120,8 @@ class MainActivity : Activity() {
                 val info = EcuInfo.read(k)
                 k.stop()
                 val v = Verdict.of(info)
-                ui.post { show(info, v); say("Done – nothing was changed in the ECU.", C.GREEN) }
+                val g = k.greeting
+                ui.post { show(info, v, g); say("Done – nothing was changed in the ECU.", C.GREEN) }
             } catch (e: Exception) {
                 say(e.message ?: "Couldn't talk to the ECU", C.RED)
             } finally {
@@ -129,7 +130,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun show(info: EcuInfo, v: Verdict) {
+    internal fun show(info: EcuInfo, v: Verdict, greeting: String? = null) {
         result.add(card(v.color).apply {
             addView(text(v.title, 16f, v.color, true))
             v.notes.forEach { add(text(it, 13.5f, C.DIM), 8) }
@@ -137,6 +138,7 @@ class MainActivity : Activity() {
         result.add(card().apply {
             addView(text("What the ECU says", 15f, C.CYAN, true))
             info.lines().forEach { (k, s) -> add(text(k, 12.5f, C.DIM), 10); addView(text(s, 15f, C.TEXT)) }
+            greeting?.let { add(text("Said in KW1281 first", 12.5f, C.DIM), 10); addView(text(it, 15f, C.TEXT)) }
         }, 12)
     }
 }

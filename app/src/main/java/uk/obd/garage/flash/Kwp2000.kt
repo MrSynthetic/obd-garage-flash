@@ -6,7 +6,7 @@
  * 1-byte headers after slow init, the W4 window, VAG ident option 0x9C = flash status) is as documented by
  * the NefMoto ME7 flasher (GPL-3, https://github.com/NefMoto/NefMotoOpenSource, docs/KWP2000.md).
  *
- * PHASE 1 IS READ-ONLY: only StartCommunication-by-slow-init, ReadEcuIdentification (0x1A), TesterPresent (0x3E)
+ * READ-ONLY SO FAR: only StartCommunication-by-slow-init, ReadEcuIdentification (0x1A), TesterPresent (0x3E)
  * and StopCommunication (0x82). Nothing here can change the ECU. See SAFETY.md before adding anything else.
  */
 package uk.obd.garage.flash
@@ -24,25 +24,43 @@ class Kwp2000(private val port: KlinePort, private val log: (String) -> Unit = {
 
     // ------------------------------------------------------------------ connect
 
+    /** What the ECU said during the KW1281 greeting, if it needed one. */
+    var greeting: String? = null; private set
+
     /**
-     * Slow init (5 baud). Tries direct KWP2000 at 0x11 first, then 0x01. Returns a short description.
-     * If the ECU answers KW1281 first (keys 01 8A) we stop: the KW1281 hand-off isn't built yet (phase 1).
+     * Slow init (5 baud), as NefMoto does by default: address 0x01 first. If the ECU answers KW1281 there (keys 01 8A),
+     * run the short KW1281 greeting, wait 1.5 s and wake 0x01 again – with the engine off that second wake is KWP2000.
+     * Then 0x11 (direct KWP2000) as a fallback. Returns a short description.
      */
-    fun connect(addresses: List<Int> = listOf(0x11, 0x01)): String {
+    fun connect(addresses: List<Int> = listOf(0x01, 0x11)): String {
         var last = "No answer from the engine ECU"
         for (addr in addresses) {
             try {
-                val (k1, k2) = slowInit(addr)
+                var (k1, k2) = slowInit(addr)
+                if (isKw1281(k1, k2) && addr == 0x01) {
+                    greeting = Kw1281Greeting(port).run()
+                    Thread.sleep(KW1281_GAP_MS)
+                    val again = slowInit(addr); k1 = again.first; k2 = again.second
+                    if (isKw1281(k1, k2)) throw KwpError("The ECU stayed in KW1281. Switch the engine OFF (ignition ON) and try again.")
+                }
                 keyBytes = k1 to k2
-                if (k1 == 0xEF && k2 == 0x8F) { connected = true; return "KWP2000 at address %02X (keys EF 8F)".format(addr) }
-                last = if ((k1 and 0x7F) == 0x01 && (k2 and 0x7F) == 0x0A) "The ECU answered in the older KW1281 protocol at %02X – not supported in this version yet".format(addr)
-                else "Unexpected key bytes %02X %02X at %02X".format(k1, k2, addr)
+                if (k1 == 0xEF && k2 == 0x8F) {
+                    connected = true
+                    return "KWP2000 at address %02X%s".format(addr, if (greeting != null) " (after the KW1281 greeting)" else "")
+                }
+                last = if (isKw1281(k1, k2)) "The ECU answered only in KW1281 at %02X".format(addr)
+                    else "Unexpected key bytes %02X %02X at %02X".format(k1, k2, addr)
                 log(last)
-            } catch (e: KwpError) { last = e.message ?: last; log(last) }
+            } catch (e: KwpError) {
+                last = e.message ?: last; log(last)
+                if (last.startsWith("The ECU stayed in KW1281")) throw e
+            }
             Thread.sleep(W5_MS)
         }
         throw KwpError(last)
     }
+
+    private fun isKw1281(k1: Int, k2: Int) = (k1 and 0x7F) == 0x01 && (k2 and 0x7F) == 0x0A
 
     private fun slowInit(addr: Int): Pair<Int, Int> {
         port.setBaud(10400)
@@ -56,8 +74,11 @@ class Kwp2000(private val port: KlinePort, private val log: (String) -> Unit = {
         // W4 is a hard 25–50 ms window: no logging or other work in here.
         Thread.sleep(W4_MIN_MS)
         writeEcho(k2.inv() and 0xFF)
-        val comp = port.read(100)
-        if (comp != (addr.inv() and 0xFF)) throw KwpError("ECU didn't confirm the connection (got %s)".format(if (comp < 0) "nothing" else "%02X".format(comp)))
+        // Only a KWP2000 wake sends the address complement back; KW1281 goes straight to its first block.
+        if (!isKw1281(k1, k2)) {
+            val comp = port.read(100)
+            if (comp != (addr.inv() and 0xFF)) throw KwpError("ECU didn't confirm the connection (got %s)".format(if (comp < 0) "nothing" else "%02X".format(comp)))
+        }
         return k1 to k2
     }
 
@@ -119,6 +140,7 @@ class Kwp2000(private val port: KlinePort, private val log: (String) -> Unit = {
         const val W1_MAX_MS = 450L   // NefMoto docs: 60–450 ms in practice
         const val W4_MIN_MS = 25L
         const val W5_MS = 300L
+        const val KW1281_GAP_MS = 1500L   // NefMoto TimeBetweenSlowInitForKWP2000MS
         const val P1_MAX_MS = 20L
         const val P2_MAX_MS = 50L
         const val P3_MIN_MS = 55L

@@ -22,14 +22,25 @@ class Kwp2000Test {
         assertTrue(ecu.received.none { it[0] == 0x1A && (it[1] == 0x8C || it[1] == 0x90) })
     }
 
-    @Test fun fallsBackToAddress01() {
+    @Test fun directAt01() {
         val k = Kwp2000(SimEcu(setOf(0x01), SimEcu.DEMO))
         assertTrue(k.connect().startsWith("KWP2000 at address 01"))
+        assertNull(k.greeting)
     }
 
-    @Test fun kw1281OnlyIsReportedHonestly() {
-        try { Kwp2000(SimEcu(emptySet(), kw1281At = setOf(0x01, 0x11))).connect(); fail() }
-        catch (e: KwpError) { assertTrue(e.message!!.contains("KW1281")) }
+    @Test fun kw1281GreetingThenKwp2000() {
+        val ecu = SimEcu(emptySet(), SimEcu.DEMO, handoff = true)
+        val k = Kwp2000(ecu)
+        assertEquals("KWP2000 at address 01 (after the KW1281 greeting)", k.connect())
+        assertEquals("06A906032XX 1.8L R4/5VT SIM", k.greeting)
+        // only ACK (09) and end-of-communication (06) blocks were sent in KW1281
+        assertEquals(listOf(0x09, 0x09, 0x06), ecu.kwBlocksFromTester)
+        assertEquals("06A906032XX", EcuInfo.read(k).part)
+    }
+
+    @Test fun engineRunningStaysKw1281() {
+        try { Kwp2000(SimEcu(emptySet(), handoff = true, engineRunning = true)).connect(); fail() }
+        catch (e: KwpError) { assertTrue(e.message!!.contains("Switch the engine OFF")) }
     }
 
     @Test fun nothingAnswering() {
